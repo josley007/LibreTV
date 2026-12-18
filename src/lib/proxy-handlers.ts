@@ -81,6 +81,46 @@ export function decodePathTarget(encodedUrl: string): string {
 }
 
 /**
+ * 巨量资源的播放域名组：同一内容在 jimaoys88/89/95/97.com 等镜像域名上都可访问，
+ * 但部分网络出口（实测本机 Docker 容器的出口 IP）访问 jimaoys96.com / jimaoys94.com 会 403。
+ * 上游返回 403 时按镜像域名依次重试。
+ */
+const JULIANG_MIRROR_HOSTS = ['jimaoys88.com', 'jimaoys89.com', 'jimaoys95.com', 'jimaoys97.com'];
+
+async function retryWithMirrorHosts(
+  url: string,
+  headers: Record<string, string>
+): Promise<{ res: Response; finalUrl: string } | undefined> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (!/^jimaoys\d+\.com$/i.test(u.hostname)) return undefined;
+  for (const host of JULIANG_MIRROR_HOSTS) {
+    if (host === u.hostname.toLowerCase()) continue;
+    const alt = new URL(url);
+    alt.hostname = host;
+    try {
+      const r = await fetchWithSafeRedirects(alt.toString(), {
+        headers,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (r.res.ok) return r;
+      try {
+        await r.res.body?.cancel();
+      } catch {
+        /* 忽略 */
+      }
+    } catch {
+      /* 换下一个镜像 */
+    }
+  }
+  return undefined;
+}
+
+/**
  * 通用流式代理（点播 / 图片）：
  * - 已登录会话（httpOnly cookie）→ m3u8 重写后的分片同源请求自动携带，不再有旧版丢鉴权参数的问题；
  * - 未登录仅放行图片目标（豆瓣封面等），且同样受 SSRF 防护约束；
@@ -136,6 +176,15 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
       `代理请求失败: ${lastError instanceof Error ? lastError.message : '未知错误'}`,
       { status: 502 }
     );
+  }
+
+  // 上游 403 且属于巨量镜像域名时，换镜像域名重试（解决部分出口 IP 被 96/94 域名拦截）
+  if (response.status === 403) {
+    const mirrored = await retryWithMirrorHosts(targetUrl, headers);
+    if (mirrored) {
+      response = mirrored.res;
+      finalUrl = mirrored.finalUrl;
+    }
   }
 
   const contentType = response.headers.get('content-type') || '';
