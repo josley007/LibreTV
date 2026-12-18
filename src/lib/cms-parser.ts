@@ -22,6 +22,19 @@ export function cmsRequestHeaders(): Record<string, string> {
   return { ...UA_HEADERS };
 }
 
+/**
+ * 解析 CMS JSON 响应文本，保留超大整数 ID 的精度。
+ *
+ * 部分采集站（如巨量资源）的 vod_id 是 18 位大整数（例 629547627293179909），
+ * 超出 JS Number 的安全整数范围（2^53-1）。直接 JSON.parse 会丢位（…909 → …900），
+ * 拿这个错误的 id 去查详情就查不到剧集。这里先把「键: 16 位以上整数」这类值
+ * 按字符串字面量处理，再 JSON.parse，让 String(vod_id) 拿到原始文本。
+ */
+export function parseCmsJson(text: string): unknown {
+  const safe = text.replace(/("(?:[^"\\]|\\.)*")\s*:\s*(-?\d{16,})(?=\s*[,}\]])/g, '$1:"$2"');
+  return JSON.parse(safe);
+}
+
 /** 搜索响应 → 统一结果列表 */
 export function parseSearchList(
   data: unknown,
